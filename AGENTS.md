@@ -1,0 +1,1 @@
+Read README.md and check git status first. Keep the stock controls compatible with the Omarchy version listed there. Keep measurements local and use synthetic data in tests. Run python test.py and omarchy plugin validate "$PWD" before publishing. Preview UI changes with omarchy agent look plugin "$PWD".

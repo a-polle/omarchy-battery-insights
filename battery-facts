@@ -1,0 +1,130 @@
+#!/usr/bin/python3
+"""Summarize local UPower samples without storing a second history."""
+import json
+import math
+import subprocess
+import time
+
+DAY = 86400
+WEEK = 7 * DAY
+
+
+def query(path, *args):
+    output = subprocess.check_output([
+        "busctl", "--system", "--timeout=1s", "--json=short", "call",
+        "org.freedesktop.UPower", path, *args])
+    return json.loads(output)["data"][0]
+
+
+def summarize(props, rates, levels, now):
+    facts = []
+
+    def add(key, value, digits=1):
+        if math.isfinite(value) and value >= 0:
+            facts.append([key, value, digits])
+
+    def valid(rows, limit):
+        return sorted((t, v, state) for t, v, state in rows
+                      if now - WEEK <= t <= now and 0 <= v <= limit)
+
+    # UPower logs changes, not fixed intervals. Integrate only adjacent
+    # readings in the same state, skipping suspend and transition gaps.
+    samples = valid(rates, 500)
+    spans = []
+    for (start, a, state), (end, b, other) in zip(samples, samples[1:]):
+        if state == other and state in (1, 2) and 0 < end - start <= 120:
+            spans.append((start, end, a, b, state))
+
+    def stats(state, since):
+        seconds = joules = peak = 0
+        for start, end, a, b, mode in spans:
+            if mode != state or end <= since:
+                continue
+            dt = end - max(start, since)
+            # Interpolate the first reading if the window cuts a span.
+            first = b + (a - b) * dt / (end - start)
+            seconds += dt
+            joules += dt * (first + b) / 2
+            peak = max(peak, first, b)
+        if seconds < 300:
+            return 0, 0, 0
+        return seconds / 3600, joules / 3600, peak
+
+    full = props.get("EnergyFull", 0)
+    design = props.get("EnergyFullDesign", 0)
+    energy = props.get("Energy", -1)
+    hours, used, peak = stats(2, now - WEEK)
+    if hours:
+        add("usedWeek", used)
+        add("sampleHours", hours)
+    if 0 <= energy <= full and full > 0:
+        add("stored", energy)
+        add("room", full - energy)
+        if energy > full * .2:
+            add("reserve", energy - full * .2)
+    if hours:
+        add("meanDraw", used / hours)
+        add("peakDraw", peak)
+        if full > 0 and used > 0:
+            add("equivalent", used / full, 2)
+            add("runtime", full * hours / used)
+            if 0 < energy <= full:
+                add("remaining", energy * hours / used)
+    if props.get("ChargeCycles", 0) > 0:
+        add("cycles", props["ChargeCycles"], 0)
+    if design > 0:
+        add("design", design)
+        if 0 < full < design:
+            add("lost", design - full)
+    if props.get("Voltage", 0) > 0:
+        add("voltage", props["Voltage"], 2)
+    if full > 0:
+        add("perPoint", full / 100, 2)
+    for suffix, duration in (("Day", DAY), ("Week", WEEK)):
+        since = now - duration
+        charge, gained, high = stats(1, since)
+        if charge:
+            add("gained" + suffix, gained)
+            add("chargeTime" + suffix, charge)
+            add("meanCharge" + suffix, gained / charge)
+            add("peakCharge" + suffix, high)
+        if duration == DAY:
+            drain, draw, top = stats(2, since)
+            if drain:
+                add("usedDay", draw)
+                add("drainTime", drain)
+                add("dailyDraw", draw / drain)
+                add("dailyPeak", top)
+        readings = [v for t, v, state in valid(levels, 100) if t >= since and state]
+        if len(readings) >= 2 and min(readings) < max(readings):
+            add("low" + suffix, min(readings), 0)
+            add("high" + suffix, max(readings), 0)
+    return facts
+
+
+def main():
+    interface = "org.freedesktop.UPower.Device"
+    devices = query("/org/freedesktop/UPower", "org.freedesktop.UPower", "EnumerateDevices")
+    batteries = []
+    for device in devices:
+        if not device.startswith("/org/freedesktop/UPower/devices/battery_"):
+            continue
+        data = query(device, "org.freedesktop.DBus.Properties", "GetAll", "s", interface)
+        if data["PowerSupply"]["data"] and data["IsPresent"]["data"]:
+            batteries.append((device, data))
+    if len(batteries) != 1:
+        return []
+    path, data = batteries[0]
+    props = {k: v["data"] for k, v in data.items() if v["type"] in ("d", "i")}
+
+    def history(kind):
+        try:
+            return query(path, interface, "GetHistory", "suu", kind, str(WEEK), "30000")
+        except subprocess.CalledProcessError:
+            return []
+
+    return summarize(props, history("rate"), history("charge"), int(time.time()))
+
+
+if __name__ == "__main__":
+    print(json.dumps(main()))

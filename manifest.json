@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "a-polle.battery-insights",
+  "name": "Battery Insights",
+  "version": "1.0.0",
+  "author": "Alexander Polle",
+  "description": "Power panel with rotating battery readings and discharge history",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Battery Insights",
+    "description": "Power panel with rotating battery readings and discharge history",
+    "category": "System",
+    "allowMultiple": false
+  },
+  "omarchy": {
+    "clonedFrom": "omarchy.power"
+  }
+}
